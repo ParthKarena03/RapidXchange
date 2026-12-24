@@ -1,0 +1,11 @@
+{
+  "name": "rapidxchange-dashboard-test",
+  "private": true,
+  "description": "Runs the real dashboard (index.html) in jsdom against a fake STOMP client",
+  "scripts": {
+    "test": "node dashboard.test.js ../../modules/bootstrap/src/main/resources/static/index.html"
+  },
+  "devDependencies": {
+    "jsdom": "^24.0.0"
+  }
+}
