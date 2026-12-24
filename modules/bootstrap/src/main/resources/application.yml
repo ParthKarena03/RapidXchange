@@ -1,0 +1,182 @@
+spring:
+  application:
+    name: rapidxchange-matching-engine
+
+  # Virtual threads for I/O adapters (Loom, JDK 21+).
+  # The matching thread itself is a PLATFORM thread — CPU-bound, no blocking.
+  threads:
+    virtual:
+      enabled: ${VIRTUAL_THREADS_ENABLED:true}
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5433}/${DB_NAME:rapidxchange}
+    username: ${DB_USER:rapidxchange}
+    password: ${DB_PASSWORD:rapidxchange}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: 2
+      connection-timeout: 20000
+      idle-timeout: 300000
+      max-lifetime: 1200000
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: false
+    validate-on-migrate: true
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 2000ms
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 4
+          min-idle: 1
+
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: io.confluent.kafka.serializers.KafkaAvroSerializer
+      acks: all
+      retries: 3
+      properties:
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+    consumer:
+      group-id: ${KAFKA_CONSUMER_GROUP:rapidxchange-engine}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: io.confluent.kafka.serializers.KafkaAvroDeserializer
+      properties:
+        schema.registry.url: ${SCHEMA_REGISTRY_URL:http://localhost:8081}
+        specific.avro.reader: true
+
+
+# ── RapidXchange engine configuration ───────────────────────────────────────────────
+rapidxchange:
+  ws:
+    # How often (ms) to push order book snapshots to WebSocket and gRPC streaming clients
+    book-push-interval-ms: ${WS_BOOK_PUSH_INTERVAL_MS:250}
+    # How often (ms) to push market data (24h statistics, trade tape, candles) to WebSocket clients
+    market-push-interval-ms: ${WS_MARKET_PUSH_INTERVAL_MS:500}
+  engine:
+    # Ring buffer size must be a power of 2 (Disruptor requirement)
+    ring-buffer-size: ${ENGINE_RING_BUFFER_SIZE:4096}
+    # Matching thread command timeout (milliseconds)
+    command-timeout-ms: ${ENGINE_COMMAND_TIMEOUT_MS:5000}
+  kafka:
+    topics:
+      partitions: ${KAFKA_TOPIC_PARTITIONS:3}
+      replication-factor: ${KAFKA_TOPIC_REPLICATION_FACTOR:1}
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  servlet:
+    context-path: /
+
+# ── Resilience4j ──────────────────────────────────────────────────────────────
+resilience4j:
+  circuitbreaker:
+    instances:
+      kafkaPublisher:
+        sliding-window-size: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        register-health-indicator: true
+
+grpc:
+  server:
+    port: ${GRPC_PORT:9091}    # 9090 reserved for Prometheus in local stack
+    shutdown-grace-period: 30s
+
+management:
+  server:
+    # Separate port by default: the actuator is an operator interface, not part of the public API.
+    # There is no authentication in front of it, so it must not share the port serving clients.
+    # Expose 9081 only to the internal network / scrape targets.
+    port: ${MANAGEMENT_PORT:9081}
+  endpoints:
+    web:
+      exposure:
+        # `env` leaks configuration and `loggers` accepts POST to change log levels at runtime.
+        # Neither belongs on an unauthenticated endpoint; enable them per-environment if needed.
+        include: ${MANAGEMENT_ENDPOINTS:health,info,prometheus,metrics}
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: ${HEALTH_SHOW_DETAILS:when-authorized}
+      probes:
+        enabled: true
+  health:
+    # Kafka and Redis health checks connect at startup — disable for local/dev when infra may be absent
+    kafka:
+      enabled: ${HEALTH_KAFKA_ENABLED:false}
+    redis:
+      enabled: ${HEALTH_REDIS_ENABLED:false}
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+    tags:
+      application: ${spring.application.name}
+      environment: ${ENVIRONMENT:local}
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_ENDPOINT:http://localhost:4318}/v1/traces
+
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    try-it-out-enabled: true
+    operations-sorter: alpha
+
+logging:
+  level:
+    root: ${LOG_LEVEL_ROOT:INFO}
+    com.rapidxchange: ${LOG_LEVEL_RAPIDXCHANGE:DEBUG}
+    org.springframework.kafka: WARN
+    org.flywaydb: INFO
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+
+logging:
+  level:
+    com.rapidxchange: DEBUG
+
+---
+spring:
+  config:
+    activate:
+      on-profile: test
+
+  datasource:
+    url: jdbc:tc:postgresql:16:///rapidxchange?TC_REUSABLE=true
+    driver-class-name: org.testcontainers.jdbc.ContainerDatabaseDriver
+
+  flyway:
+    enabled: true
+
+  kafka:
+    bootstrap-servers: ${spring.embedded.kafka.brokers:localhost:9092}
+
+management:
+  tracing:
+    sampling:
+      probability: 0.0
